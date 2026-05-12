@@ -8,7 +8,7 @@ PyQt backend.
 import ctypes
 
 import numpy as np
-from qtpy.QtCore import Qt
+from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QImage, QPainter
 from qtpy.QtWidgets import QWidget
 
@@ -244,8 +244,15 @@ class DatovizCanvas:
     def delete(self):
         self.destroy()
 
+    @property
+    def screen_changed(self):
+        return self.native.screen_changed
+
 
 class _DatovizCanvasWidget(QWidget):
+    resized = Signal()
+    screen_changed = Signal(object)
+
     def __init__(self, canvas, parent=None):
         super().__init__(parent=parent)
         self._canvas = canvas
@@ -261,6 +268,7 @@ class _DatovizCanvasWidget(QWidget):
     def resizeEvent(self, event):  # pragma: no cover - Qt resize path
         super().resizeEvent(event)
         self.update_image()
+        self.resized.emit()
 
     def paintEvent(self, event):  # pragma: no cover - Qt paint path
         del event
