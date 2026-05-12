@@ -23,7 +23,11 @@ def main():
     viewer = ViewerModel()
     qt_viewer = QtViewer(viewer, canvas_class=DatovizCanvas)
     qt_viewer.show()
-    viewer.add_image(np.array([[0, 1], [1, 0]], dtype=np.float32))
+    z = np.linspace(0.0, 1.0, 32, dtype=np.float32)[:, None, None]
+    y = np.linspace(0.0, 1.0, 128, dtype=np.float32)[None, :, None]
+    x = np.linspace(0.0, 1.0, 128, dtype=np.float32)[None, None, :]
+    volume = np.ascontiguousarray(0.5 * z + 0.3 * y + 0.2 * x, dtype=np.float32)
+    viewer.add_image(volume, name="volume")
     app.exec()
 
 

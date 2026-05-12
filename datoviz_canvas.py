@@ -1,22 +1,20 @@
 """
 Minimal napari canvas replacement backed by Datoviz offscreen rendering.
 
-This step renders a static test image through Datoviz using the existing
-offscreen PyQt backend.
+This step renders the first napari Image layer through the existing offscreen
+PyQt backend.
 """
 
+import ctypes
+
 import numpy as np
+from qtpy.QtCore import Qt
+from qtpy.QtGui import QImage, QPainter
 from qtpy.QtWidgets import QWidget
 
 import datoviz as dvz
 from datoviz.backends.pyqt6 import QtServer
-
-
-def _make_test_image(width=256, height=256):
-    x = np.linspace(0.0, 1.0, width, dtype=np.float32)
-    y = np.linspace(0.0, 1.0, height, dtype=np.float32)
-    xx, yy = np.meshgrid(x, y)
-    return np.ascontiguousarray(0.7 * xx + 0.3 * yy, dtype=np.float32)
+from datoviz._figure import Figure
 
 
 class _DummyEmitter:
@@ -53,44 +51,149 @@ class DatovizCanvas:
         self.layer_to_visual = {}
         self._scene_canvas = _DummySceneCanvas()
         self._server = None
+        self._figure = None
+        self._panel = None
+        self._image_layer = None
+        self._texture = None
+        self._visual = None
+        self._texture_shape = None
+        self._image = None
+        self._image_bytes = None
 
         self._server = QtServer()
-        self.native = self._server.figure(*self.size)
-        if parent is not None:
-            self.native.setParent(parent)
+        c_figure = dvz.figure(self._server.c_scene, self.size[0], self.size[1], 0)
+        self._figure = Figure(c_figure, app=self._server)
+        self.native = _DatovizCanvasWidget(self, parent=parent)
         self.native.resize(*self.size)
-        self.native.setFocusPolicy(self.native.focusPolicy())
+        self._panel = self._figure.panel()
 
-        self._init_static_scene()
+        self._connect_viewer_events()
+        self._sync_from_viewer()
+
+    def _first_image_layer(self):
+        try:
+            from napari.layers import Image
+        except Exception:
+            return None
+
+        for layer in self.viewer.layers:
+            if isinstance(layer, Image):
+                return layer
+        return None
+
+    def _connect_viewer_events(self):
+        self.viewer.layers.events.inserted.connect(self._on_layers_change)
+        self.viewer.layers.events.removed.connect(self._on_layers_change)
+        self.viewer.dims.events.current_step.connect(self._on_dims_change)
+
+    def _on_layers_change(self, event):
+        del event
+        self._sync_from_viewer()
+
+    def _on_dims_change(self, event):
+        del event
+        self._sync_from_viewer()
+
+    def _current_2d_slice(self, layer):
+        image = np.asarray(layer.data)
+        if image.ndim == 2:
+            return image
+        if image.ndim == 3:
+            z = int(self.viewer.dims.current_step[0])
+            z = max(0, min(z, image.shape[0] - 1))
+            return image[z]
+        raise NotImplementedError(
+            f"PoC only supports 2D or 3D scalar image data, got shape {image.shape}"
+        )
+
+    def _prepare_scalar_image(self, image):
+        image = np.asarray(image)
+        if image.ndim != 2:
+            raise ValueError(f"Expected a 2D scalar image, got shape {image.shape}")
+        return np.ascontiguousarray(image.astype(np.float32, copy=False))
+
+    def _clear_visual(self):
+        if self._visual is not None:
+            self._panel.remove(self._visual)
+            self._visual = None
+        self._texture = None
+        self._texture_shape = None
         self.native.update_image()
 
-    def _init_static_scene(self):
-        image = _make_test_image()
-        h, w = image.shape
+    def _render_qimage(self, width, height):
+        if width <= 0 or height <= 0:
+            return None
+
+        dvz.figure_resize(self._figure.c_figure, width, height)
+        dvz.figure_update(self._figure.c_figure)
+        dvz.scene_render(self._server.c_scene, self._server.c_server)
+        data = dvz.server_grab(self._server.c_server, dvz.figure_id(self._figure.c_figure), 0)
+        if data is None:
+            return None
+
+        self._image_bytes = bytearray(ctypes.string_at(data, width * height * 3))
+        return QImage(
+            self._image_bytes,
+            width,
+            height,
+            3 * width,
+            QImage.Format.Format_RGB888,
+        )
+
+    def _rebuild_visual(self, image):
+        if self._visual is not None:
+            self._panel.remove(self._visual)
+            self._visual = None
+        self._texture = None
+        self._texture_shape = image.shape
 
         position = np.array([[0.0, 0.0, 0.0]], dtype=np.float32)
-        size = np.array([[w, h]], dtype=np.float32)
+        size = np.array([[2.0, 2.0]], dtype=np.float32)
         anchor = np.array([[0.0, 0.0]], dtype=np.float32)
         texcoords = np.array([[0.0, 0.0, 1.0, 1.0]], dtype=np.float32)
 
-        texture = self._server.texture_2D(
+        self._texture = self._server.texture_2D(
             image,
             interpolation="nearest",
             address_mode="clamp_to_edge",
         )
-        visual = self._server.image(
+        self._visual = self._server.image(
             rescale="keep_ratio",
             position=position,
             size=size,
             anchor=anchor,
             texcoords=texcoords,
             colormap="viridis",
-            texture=texture,
+            texture=self._texture,
+            unit="ndc",
+            permutation=(1, 0),
         )
-        panel = self.native.panel()
-        panel.add(visual)
-        panel.update()
-        self.native.update()
+        self._panel.add(self._visual)
+        self._panel.update()
+
+    def _sync_from_viewer(self):
+        layer = self._first_image_layer()
+        if layer is None:
+            self._clear_visual()
+            return
+
+        image = self._prepare_scalar_image(self._current_2d_slice(layer))
+
+        if self._visual is None or self._texture_shape != image.shape:
+            self._rebuild_visual(image)
+        else:
+            self._texture.data(image)
+
+        if layer is not self._image_layer:
+            self._image_layer = layer
+            layer.events.data.connect(self._on_layer_data_change)
+            layer.events.visible.connect(self._on_layer_data_change)
+
+        self.native.update_image()
+
+    def _on_layer_data_change(self, event):
+        del event
+        self._sync_from_viewer()
 
     def add_layer_visual_mapping(self, layer, visual):
         self.layer_to_visual[layer] = visual
@@ -108,9 +211,36 @@ class DatovizCanvas:
         if self.native is not None:
             self.native.deleteLater()
             self.native = None
+        self._figure = None
         if self._server is not None:
             del self._server
             self._server = None
 
     def delete(self):
         self.destroy()
+
+
+class _DatovizCanvasWidget(QWidget):
+    def __init__(self, canvas, parent=None):
+        super().__init__(parent=parent)
+        self._canvas = canvas
+        self.setMinimumSize(256, 256)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def update_image(self):
+        image = self._canvas._render_qimage(self.width(), self.height())
+        if image is not None:
+            self._canvas._image = image
+        self.update()
+
+    def resizeEvent(self, event):  # pragma: no cover - Qt resize path
+        super().resizeEvent(event)
+        self.update_image()
+
+    def paintEvent(self, event):  # pragma: no cover - Qt paint path
+        del event
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+        if self._canvas._image is not None:
+            painter.drawImage(self.rect(), self._canvas._image)
+        painter.end()
