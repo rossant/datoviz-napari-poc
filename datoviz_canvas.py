@@ -16,6 +16,11 @@ import datoviz as dvz
 from datoviz.backends.pyqt6 import QtServer
 from datoviz._figure import Figure
 
+_DEFAULT_COLORMAP = "viridis"
+_COLORMAP_ALIASES = {
+    "grey": "gray",
+}
+
 
 class _DummyEmitter:
     def __call__(self, *args, **kwargs):
@@ -57,6 +62,7 @@ class DatovizCanvas:
         self._texture = None
         self._visual = None
         self._texture_shape = None
+        self._current_colormap = _DEFAULT_COLORMAP
         self._image = None
         self._image_bytes = None
 
@@ -112,6 +118,18 @@ class DatovizCanvas:
             raise ValueError(f"Expected a 2D scalar image, got shape {image.shape}")
         return np.ascontiguousarray(image.astype(np.float32, copy=False))
 
+    def _normalize_image(self, image, contrast_limits):
+        vmin, vmax = map(float, contrast_limits)
+        if not np.isfinite(vmin) or not np.isfinite(vmax) or vmax <= vmin:
+            return np.zeros_like(image, dtype=np.float32)
+        clipped = np.clip(image, vmin, vmax)
+        return np.ascontiguousarray((clipped - vmin) / (vmax - vmin), dtype=np.float32)
+
+    def _resolve_colormap(self, layer):
+        name = getattr(getattr(layer, "colormap", None), "name", None) or _DEFAULT_COLORMAP
+        name = _COLORMAP_ALIASES.get(name, name)
+        return name if name in dvz.colormaps() else _DEFAULT_COLORMAP
+
     def _clear_visual(self):
         if self._visual is not None:
             self._panel.remove(self._visual)
@@ -163,7 +181,7 @@ class DatovizCanvas:
             size=size,
             anchor=anchor,
             texcoords=texcoords,
-            colormap="viridis",
+            colormap=self._current_colormap,
             texture=self._texture,
             unit="ndc",
             permutation=(1, 0),
@@ -173,20 +191,27 @@ class DatovizCanvas:
 
     def _sync_from_viewer(self):
         layer = self._first_image_layer()
-        if layer is None:
+        if layer is None or not layer.visible:
             self._clear_visual()
             return
 
         image = self._prepare_scalar_image(self._current_2d_slice(layer))
+        image = self._normalize_image(image, layer.contrast_limits)
+        colormap = self._resolve_colormap(layer)
+        colormap_changed = colormap != self._current_colormap
+        self._current_colormap = colormap
 
-        if self._visual is None or self._texture_shape != image.shape:
+        if self._visual is None or self._texture_shape != image.shape or colormap_changed:
             self._rebuild_visual(image)
         else:
             self._texture.data(image)
+            self._visual.set_colormap(self._current_colormap)
 
         if layer is not self._image_layer:
             self._image_layer = layer
             layer.events.data.connect(self._on_layer_data_change)
+            layer.events.colormap.connect(self._on_layer_data_change)
+            layer.events.contrast_limits.connect(self._on_layer_data_change)
             layer.events.visible.connect(self._on_layer_data_change)
 
         self.native.update_image()

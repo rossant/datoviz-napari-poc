@@ -27,7 +27,12 @@ def main():
     y = np.linspace(0.0, 1.0, 128, dtype=np.float32)[None, :, None]
     x = np.linspace(0.0, 1.0, 128, dtype=np.float32)[None, None, :]
     volume = np.ascontiguousarray(0.5 * z + 0.3 * y + 0.2 * x, dtype=np.float32)
-    viewer.add_image(volume, name="volume")
+    viewer.add_image(
+        volume,
+        name="volume",
+        colormap="inferno",
+        contrast_limits=(0.2, 0.8),
+    )
     app.exec()
 
 
