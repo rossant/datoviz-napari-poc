@@ -1,4 +1,4 @@
-# napari Datoviz PoC
+# napari Datoviz proof-of-concept
 
 This directory contains an experimental proof of concept for embedding a
 Datoviz-rendered canvas inside a full napari window.
@@ -7,7 +7,9 @@ It is not a production integration and it is not part of the public Datoviz
 API. The code here is deliberately narrow and is meant to validate the
 rendering path and event plumbing.
 
-## What the PoC currently does
+![Napari-Datoviz proof of concept](napari.png)
+
+## What the proof-of-concept currently does
 
 - launches a normal napari window from [`demo_napari_datoviz.py`](./demo_napari_datoviz.py)
 - patches napari's internal `QtViewer` construction so the main canvas uses
