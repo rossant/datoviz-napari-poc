@@ -20,6 +20,7 @@ _DEFAULT_COLORMAP = "viridis"
 _COLORMAP_ALIASES = {
     "grey": "gray",
 }
+_DATOVIZ_COLORMAPS = frozenset(dvz.colormaps())
 
 
 class _DummyEmitter:
@@ -63,6 +64,7 @@ class DatovizCanvas:
         self._visual = None
         self._texture_shape = None
         self._current_colormap = _DEFAULT_COLORMAP
+        self._current_texture_mode = "colormap"
         self._image_shape = None
         self._image = None
         self._image_bytes = None
@@ -136,8 +138,45 @@ class DatovizCanvas:
 
     def _resolve_colormap(self, layer):
         name = getattr(getattr(layer, "colormap", None), "name", None) or _DEFAULT_COLORMAP
+        name = name.strip().lower().replace(" ", "_").replace("-", "_")
         name = _COLORMAP_ALIASES.get(name, name)
-        return name if name in dvz.colormaps() else _DEFAULT_COLORMAP
+        return name if name in _DATOVIZ_COLORMAPS else None
+
+    def _colorize_with_layer_colormap(self, image, layer):
+        colormap = getattr(layer, "colormap", None)
+        mapper = getattr(colormap, "map", None)
+        if mapper is None:
+            return None
+
+        try:
+            rgba = np.asarray(mapper(image.reshape(-1)), dtype=np.float32)
+        except Exception:
+            return None
+
+        if rgba.ndim != 2 or rgba.shape[0] != image.size or rgba.shape[1] not in (3, 4):
+            return None
+        if rgba.shape[1] == 3:
+            alpha = np.ones((rgba.shape[0], 1), dtype=np.float32)
+            rgba = np.concatenate((rgba, alpha), axis=1)
+
+        rgba = np.clip(rgba, 0.0, 1.0)
+        return np.ascontiguousarray(
+            (255 * rgba).astype(np.uint8).reshape(image.shape[0], image.shape[1], 4)
+        )
+
+    def _prepare_texture_data(self, layer):
+        image = self._prepare_scalar_image(self._current_2d_slice(layer))
+        image = self._normalize_image(image, layer.contrast_limits)
+
+        colormap = self._resolve_colormap(layer)
+        if colormap is not None:
+            return image, "colormap", colormap
+
+        rgba = self._colorize_with_layer_colormap(image, layer)
+        if rgba is not None:
+            return rgba, "rgba", None
+
+        return image, "colormap", _DEFAULT_COLORMAP
 
     def _clear_visual(self):
         if self._visual is not None:
@@ -222,15 +261,15 @@ class DatovizCanvas:
             QImage.Format.Format_RGB888,
         )
 
-    def _rebuild_visual(self, image):
+    def _rebuild_visual(self, image, texture_mode, colormap):
         if self._visual is not None:
             self._panel.remove(self._visual)
             self._visual = None
         self._texture = None
         self._texture_shape = image.shape
-        self._image_shape = image.shape
+        self._image_shape = image.shape[:2]
 
-        image_height, image_width = image.shape
+        image_height, image_width = self._image_shape
         position = np.array([[0.0, 0.0, 0.0]], dtype=np.float32)
         size = np.array([[image_width, image_height]], dtype=np.float32)
         texcoords = np.array([[0.0, 0.0, 1.0, 1.0]], dtype=np.float32)
@@ -240,15 +279,20 @@ class DatovizCanvas:
             interpolation="nearest",
             address_mode="clamp_to_edge",
         )
-        self._visual = self._server.image(
+        image_kwargs = dict(
             rescale="keep_ratio",
             position=position,
             size=size,
             texcoords=texcoords,
-            colormap=self._current_colormap,
             texture=self._texture,
             permutation=(1, 0),
         )
+        if texture_mode == "colormap":
+            image_kwargs["colormap"] = colormap
+        else:
+            image_kwargs["mode"] = "rgba"
+
+        self._visual = self._server.image(**image_kwargs)
         self._panel.add(self._visual)
         self._update_panel_mvp()
         self._panel.update()
@@ -259,18 +303,22 @@ class DatovizCanvas:
             self._clear_visual()
             return
 
-        image = self._prepare_scalar_image(self._current_2d_slice(layer))
-        image = self._normalize_image(image, layer.contrast_limits)
-        colormap = self._resolve_colormap(layer)
-        colormap_changed = colormap != self._current_colormap
-        self._current_colormap = colormap
+        image, texture_mode, colormap = self._prepare_texture_data(layer)
+        self._current_colormap = colormap or _DEFAULT_COLORMAP
 
-        if self._visual is None or self._texture_shape != image.shape or colormap_changed:
-            self._rebuild_visual(image)
+        if (
+            self._visual is None
+            or self._texture_shape != image.shape
+            or texture_mode != self._current_texture_mode
+        ):
+            self._rebuild_visual(image, texture_mode, colormap)
         else:
             self._texture.data(image)
-            self._visual.set_colormap(self._current_colormap)
+            if texture_mode == "colormap":
+                self._visual.set_colormap(self._current_colormap)
             self._update_panel_mvp()
+
+        self._current_texture_mode = texture_mode
 
         if layer is not self._image_layer:
             self._image_layer = layer
