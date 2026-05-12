@@ -162,11 +162,14 @@ class DatovizCanvas:
 
         zoom = max(float(self.viewer.camera.zoom), 1e-6)
         center_y, center_x = map(float, self.viewer.camera.center[-2:])
+        image_height, image_width = self._image_shape
+        pan_x = center_x - 0.5 * image_width
+        pan_y = center_y - 0.5 * image_height
 
         model = np.eye(4, dtype=np.float32)
         view = np.eye(4, dtype=np.float32)
-        view[0][3] = -2 * center_x / canvas_width
-        view[1][3] = +2 * center_y / canvas_height
+        view[0][3] = -2 * pan_x / canvas_width
+        view[1][3] = +2 * pan_y / canvas_height
         proj = np.eye(4, dtype=np.float32)
         proj[0][0] = proj[1][1] = zoom
 
