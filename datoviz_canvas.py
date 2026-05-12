@@ -157,16 +157,16 @@ class DatovizCanvas:
         if self.viewer.dims.ndisplay != 2:
             return
 
-        canvas_width = max(1.0, float(self.native.width()))
-        canvas_height = max(1.0, float(self.native.height()))
-        zoom = max(float(self.viewer.camera.zoom), 1e-6)
-        view_width = canvas_width / zoom
-        view_height = canvas_height / zoom
+        canvas_width = max(float(self.native.width()), 1.0)
+        canvas_height = max(float(self.native.height()), 1.0)
 
+        zoom = max(float(self.viewer.camera.zoom), 1e-6)
         center_y, center_x = map(float, self.viewer.camera.center[-2:])
 
         model = np.eye(4, dtype=np.float32)
         view = np.eye(4, dtype=np.float32)
+        view[0][3] = -2 * center_x / canvas_width
+        view[1][3] = +2 * center_y / canvas_height
         proj = np.eye(4, dtype=np.float32)
         proj[0][0] = proj[1][1] = zoom
 
@@ -299,6 +299,8 @@ class _DatovizCanvasWidget(QWidget):
     def __init__(self, canvas, parent=None):
         super().__init__(parent=parent)
         self._canvas = canvas
+        self._is_panning = False
+        self._last_mouse_pos = None
         self.setMinimumSize(256, 256)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -322,6 +324,39 @@ class _DatovizCanvasWidget(QWidget):
         factor = 1.1**delta_steps
         self._canvas.viewer.camera.zoom *= factor
         event.accept()
+
+    def mousePressEvent(self, event):  # pragma: no cover - Qt mouse path
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_panning = True
+            self._last_mouse_pos = event.position()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):  # pragma: no cover - Qt mouse path
+        if self._is_panning and self._last_mouse_pos is not None:
+            pos = event.position()
+            dx = pos.x() - self._last_mouse_pos.x()
+            dy = pos.y() - self._last_mouse_pos.y()
+            zoom = max(float(self._canvas.viewer.camera.zoom), 1e-6)
+
+            center = list(self._canvas.viewer.camera.center)
+            center[-1] -= dx / zoom
+            center[-2] -= dy / zoom
+            self._canvas.viewer.camera.center = tuple(center)
+
+            self._last_mouse_pos = pos
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):  # pragma: no cover - Qt mouse path
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._is_panning = False
+            self._last_mouse_pos = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):  # pragma: no cover - Qt paint path
         del event
