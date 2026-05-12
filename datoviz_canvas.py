@@ -21,6 +21,23 @@ _COLORMAP_ALIASES = {
     "grey": "gray",
 }
 _DATOVIZ_COLORMAPS = frozenset(dvz.colormaps())
+_NAPARI_TO_DATOVIZ_SYMBOLS = {
+    "o": "disc",
+    "disc": "disc",
+    "ring": "ring",
+    "square": "square",
+    "diamond": "diamond",
+    "cross": "cross",
+    "x": "asterisk",
+    "star": "asterisk",
+    "arrow": "arrow",
+    "tailed_arrow": "arrow",
+    "triangle_up": "triangle",
+    "triangle_down": "triangle",
+    "hbar": "hbar",
+    "vbar": "vbar",
+    "clobber": "cross",
+}
 
 
 class _DummyEmitter:
@@ -63,8 +80,7 @@ class DatovizCanvas:
         self._points_layer = None
         self._texture = None
         self._visual = None
-        self._points_visual = None
-        self._points_count = 0
+        self._points_visuals = {}
         self._texture_shape = None
         self._current_colormap = _DEFAULT_COLORMAP
         self._current_texture_mode = "colormap"
@@ -217,10 +233,9 @@ class DatovizCanvas:
         self.native.update_image()
 
     def _clear_points_visual(self):
-        if self._points_visual is not None:
-            self._panel.remove(self._points_visual)
-            self._points_visual = None
-        self._points_count = 0
+        for visual in self._points_visuals.values():
+            self._panel.remove(visual)
+        self._points_visuals = {}
         self.native.update_image()
 
     def _to_rgba_u8(self, colors, count, opacity=1.0, default=(255, 255, 255, 255)):
@@ -263,6 +278,24 @@ class DatovizCanvas:
             size = np.resize(size, count)
         return np.ascontiguousarray(size)
 
+    def _resolve_marker_shape(self, symbol):
+        symbol = str(symbol).strip().lower()
+        return _NAPARI_TO_DATOVIZ_SYMBOLS.get(symbol, "disc")
+
+    def _broadcast_symbols(self, values, count, default="disc"):
+        if count <= 0:
+            return np.zeros((0,), dtype=object)
+
+        if values is None:
+            return np.full((count,), default, dtype=object)
+
+        symbols = np.asarray(values, dtype=object).reshape(-1)
+        if symbols.size == 1:
+            symbols = np.full((count,), symbols[0], dtype=object)
+        elif symbols.size != count:
+            symbols = np.resize(symbols, count)
+        return np.asarray([self._resolve_marker_shape(symbol) for symbol in symbols], dtype=object)
+
     def _extract_points_data(self, layer):
         if self._image_shape is None:
             return None
@@ -273,9 +306,11 @@ class DatovizCanvas:
 
         if data.shape[1] == 2:
             visible = data
+            mask = np.ones(len(data), dtype=bool)
         elif data.shape[1] == 3:
             z = float(self.viewer.dims.current_step[0])
-            visible = data[np.abs(data[:, 0] - z) <= 0.5, 1:]
+            mask = np.abs(data[:, 0] - z) <= 0.5
+            visible = data[mask, 1:]
         else:
             return None
 
@@ -296,32 +331,37 @@ class DatovizCanvas:
             len(data),
             opacity=getattr(layer, "opacity", 1.0),
         )
-        if data.shape[1] == 3:
-            z = float(self.viewer.dims.current_step[0])
-            mask = np.abs(data[:, 0] - z) <= 0.5
-            colors = colors[mask]
+        colors = colors[mask]
 
         sizes = self._broadcast_sizes(getattr(layer, "size", None), len(data))
-        if data.shape[1] == 3:
-            sizes = sizes[mask]
+        current_size = getattr(layer, "current_size", None)
+        if current_size is not None and sizes.size and np.allclose(sizes, sizes[0]):
+            sizes = np.full_like(sizes, float(current_size), dtype=np.float32)
+        sizes = sizes[mask]
 
-        return positions, colors, sizes
+        symbols = self._broadcast_symbols(getattr(layer, "symbol", None), len(data))
+        current_symbol = getattr(layer, "current_symbol", None)
+        if current_symbol is not None and symbols.size and len(set(symbols.tolist())) == 1:
+            symbols = np.full(
+                symbols.shape,
+                self._resolve_marker_shape(current_symbol),
+                dtype=object,
+            )
+        symbols = symbols[mask]
 
-    def _rebuild_points_visual(self, positions, colors, sizes):
-        if self._points_visual is not None:
-            self._panel.remove(self._points_visual)
-            self._points_visual = None
+        return positions, colors, sizes, symbols
 
-        self._points_visual = self._server.marker(
+    def _create_points_visual(self, positions, colors, sizes, shape):
+        visual = self._server.marker(
             position=positions,
             color=colors,
             size=sizes,
             mode="code",
             aspect="filled",
-            shape="disc",
+            shape=shape,
         )
-        self._panel.add(self._points_visual)
-        self._points_count = len(positions)
+        self._panel.add(visual)
+        return visual
 
     def _sync_points_layer(self):
         layer = self._first_points_layer()
@@ -334,23 +374,35 @@ class DatovizCanvas:
             self._clear_points_visual()
             return
 
-        positions, colors, sizes = points_data
+        positions, colors, sizes, symbols = points_data
         count = len(positions)
         if count == 0:
             self._clear_points_visual()
             return
 
-        if self._points_visual is None or count != self._points_count:
-            self._rebuild_points_visual(positions, colors, sizes)
-        else:
-            self._points_visual.set_position(positions)
-            self._points_visual.set_color(colors)
-            self._points_visual.set_size(sizes)
-            self._points_visual.update()
+        groups = {}
+        for shape in sorted(set(symbols.tolist())):
+            idx = np.flatnonzero(symbols == shape)
+            groups[shape] = (positions[idx], colors[idx], sizes[idx])
+
+        self._clear_points_visual()
+        for shape, (shape_positions, shape_colors, shape_sizes) in groups.items():
+            self._points_visuals[shape] = self._create_points_visual(
+                shape_positions, shape_colors, shape_sizes, shape
+            )
 
         if layer is not self._points_layer:
             self._points_layer = layer
-            for event_name in ("data", "face_color", "size", "opacity", "visible"):
+            for event_name in (
+                "data",
+                "face_color",
+                "size",
+                "current_size",
+                "opacity",
+                "symbol",
+                "current_symbol",
+                "visible",
+            ):
                 emitter = getattr(layer.events, event_name, None)
                 if emitter is not None:
                     emitter.connect(self._on_layer_data_change)
