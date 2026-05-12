@@ -178,6 +178,27 @@ class DatovizCanvas:
         )
         dvz.panel_update(self._panel.c_panel)
 
+    def _zoom_about_canvas_pos(self, x, y, factor):
+        factor = float(factor)
+        if factor <= 0:
+            return
+
+        canvas_width = max(float(self.native.width()), 1.0)
+        canvas_height = max(float(self.native.height()), 1.0)
+        zoom0 = max(float(self.viewer.camera.zoom), 1e-6)
+        zoom1 = max(zoom0 * factor, 1e-6)
+
+        center = list(map(float, self.viewer.camera.center))
+        offset_x = float(x) - 0.5 * canvas_width
+        offset_y = float(y) - 0.5 * canvas_height
+
+        # Keep the data point under the mouse fixed while changing zoom.
+        center[-1] += offset_x * (1.0 / zoom0 - 1.0 / zoom1)
+        center[-2] += offset_y * (1.0 / zoom0 - 1.0 / zoom1)
+
+        self.viewer.camera.center = tuple(center)
+        self.viewer.camera.zoom = zoom1
+
     def _render_qimage(self, width, height):
         if width <= 0 or height <= 0:
             return None
@@ -209,7 +230,6 @@ class DatovizCanvas:
         image_height, image_width = image.shape
         position = np.array([[0.0, 0.0, 0.0]], dtype=np.float32)
         size = np.array([[image_width, image_height]], dtype=np.float32)
-        # anchor = np.array([[-1.0, 1.0]], dtype=np.float32)
         texcoords = np.array([[0.0, 0.0, 1.0, 1.0]], dtype=np.float32)
 
         self._texture = self._server.texture_2D(
@@ -221,7 +241,6 @@ class DatovizCanvas:
             rescale="keep_ratio",
             position=position,
             size=size,
-            # anchor=anchor,
             texcoords=texcoords,
             colormap=self._current_colormap,
             texture=self._texture,
@@ -322,7 +341,8 @@ class _DatovizCanvasWidget(QWidget):
             return
 
         factor = 1.1**delta_steps
-        self._canvas.viewer.camera.zoom *= factor
+        pos = event.position()
+        self._canvas._zoom_about_canvas_pos(pos.x(), pos.y(), factor)
         event.accept()
 
     def mousePressEvent(self, event):  # pragma: no cover - Qt mouse path
