@@ -63,6 +63,7 @@ class DatovizCanvas:
         self._visual = None
         self._texture_shape = None
         self._current_colormap = _DEFAULT_COLORMAP
+        self._image_shape = None
         self._image = None
         self._image_bytes = None
 
@@ -91,6 +92,9 @@ class DatovizCanvas:
         self.viewer.layers.events.inserted.connect(self._on_layers_change)
         self.viewer.layers.events.removed.connect(self._on_layers_change)
         self.viewer.dims.events.current_step.connect(self._on_dims_change)
+        self.viewer.camera.events.center.connect(self._on_camera_change)
+        self.viewer.camera.events.zoom.connect(self._on_camera_change)
+        self.native.resized.connect(self._on_camera_change)
 
     def _on_layers_change(self, event):
         del event
@@ -99,6 +103,11 @@ class DatovizCanvas:
     def _on_dims_change(self, event):
         del event
         self._sync_from_viewer()
+
+    def _on_camera_change(self, event=None):
+        del event
+        self._update_panel_mvp()
+        self.native.update_image()
 
     def _current_2d_slice(self, layer):
         image = np.asarray(layer.data)
@@ -136,7 +145,38 @@ class DatovizCanvas:
             self._visual = None
         self._texture = None
         self._texture_shape = None
+        self._image_shape = None
         self.native.update_image()
+
+    def _mat4(self, matrix):
+        return dvz.mat4(*map(float, np.asarray(matrix, dtype=np.float32).flatten(order="F")))
+
+    def _update_panel_mvp(self):
+        if self._visual is None or self._image_shape is None:
+            return
+        if self.viewer.dims.ndisplay != 2:
+            return
+
+        canvas_width = max(1.0, float(self.native.width()))
+        canvas_height = max(1.0, float(self.native.height()))
+        zoom = max(float(self.viewer.camera.zoom), 1e-6)
+        view_width = canvas_width / zoom
+        view_height = canvas_height / zoom
+
+        center_y, center_x = map(float, self.viewer.camera.center[-2:])
+
+        model = np.eye(4, dtype=np.float32)
+        view = np.eye(4, dtype=np.float32)
+        proj = np.eye(4, dtype=np.float32)
+        proj[0][0] = proj[1][1] = zoom
+
+        dvz.panel_mvpmat(
+            self._panel.c_panel,
+            self._mat4(model),
+            self._mat4(view),
+            self._mat4(proj),
+        )
+        dvz.panel_update(self._panel.c_panel)
 
     def _render_qimage(self, width, height):
         if width <= 0 or height <= 0:
@@ -164,10 +204,12 @@ class DatovizCanvas:
             self._visual = None
         self._texture = None
         self._texture_shape = image.shape
+        self._image_shape = image.shape
 
+        image_height, image_width = image.shape
         position = np.array([[0.0, 0.0, 0.0]], dtype=np.float32)
-        size = np.array([[2.0, 2.0]], dtype=np.float32)
-        anchor = np.array([[0.0, 0.0]], dtype=np.float32)
+        size = np.array([[image_width, image_height]], dtype=np.float32)
+        # anchor = np.array([[-1.0, 1.0]], dtype=np.float32)
         texcoords = np.array([[0.0, 0.0, 1.0, 1.0]], dtype=np.float32)
 
         self._texture = self._server.texture_2D(
@@ -179,14 +221,14 @@ class DatovizCanvas:
             rescale="keep_ratio",
             position=position,
             size=size,
-            anchor=anchor,
+            # anchor=anchor,
             texcoords=texcoords,
             colormap=self._current_colormap,
             texture=self._texture,
-            unit="ndc",
             permutation=(1, 0),
         )
         self._panel.add(self._visual)
+        self._update_panel_mvp()
         self._panel.update()
 
     def _sync_from_viewer(self):
@@ -206,6 +248,7 @@ class DatovizCanvas:
         else:
             self._texture.data(image)
             self._visual.set_colormap(self._current_colormap)
+            self._update_panel_mvp()
 
         if layer is not self._image_layer:
             self._image_layer = layer
@@ -269,6 +312,16 @@ class _DatovizCanvasWidget(QWidget):
         super().resizeEvent(event)
         self.update_image()
         self.resized.emit()
+
+    def wheelEvent(self, event):  # pragma: no cover - Qt wheel path
+        delta_steps = event.angleDelta().y() / 120.0
+        if delta_steps == 0:
+            event.ignore()
+            return
+
+        factor = 1.1**delta_steps
+        self._canvas.viewer.camera.zoom *= factor
+        event.accept()
 
     def paintEvent(self, event):  # pragma: no cover - Qt paint path
         del event
