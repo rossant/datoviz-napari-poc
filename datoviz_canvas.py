@@ -136,6 +136,14 @@ class DatovizCanvas:
         clipped = np.clip(image, vmin, vmax)
         return np.ascontiguousarray((clipped - vmin) / (vmax - vmin), dtype=np.float32)
 
+    def _apply_gamma(self, image, gamma):
+        gamma = float(gamma)
+        if not np.isfinite(gamma) or gamma <= 0:
+            gamma = 1.0
+        if gamma == 1.0:
+            return image
+        return np.ascontiguousarray(np.power(np.clip(image, 0.0, 1.0), gamma), dtype=np.float32)
+
     def _resolve_colormap(self, layer):
         name = getattr(getattr(layer, "colormap", None), "name", None) or _DEFAULT_COLORMAP
         name = name.strip().lower().replace(" ", "_").replace("-", "_")
@@ -167,6 +175,7 @@ class DatovizCanvas:
     def _prepare_texture_data(self, layer):
         image = self._prepare_scalar_image(self._current_2d_slice(layer))
         image = self._normalize_image(image, layer.contrast_limits)
+        image = self._apply_gamma(image, getattr(layer, "gamma", 1.0))
 
         colormap = self._resolve_colormap(layer)
         if colormap is not None:
@@ -325,6 +334,7 @@ class DatovizCanvas:
             layer.events.data.connect(self._on_layer_data_change)
             layer.events.colormap.connect(self._on_layer_data_change)
             layer.events.contrast_limits.connect(self._on_layer_data_change)
+            layer.events.gamma.connect(self._on_layer_data_change)
             layer.events.visible.connect(self._on_layer_data_change)
 
         self.native.update_image()
