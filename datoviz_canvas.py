@@ -60,8 +60,11 @@ class DatovizCanvas:
         self._figure = None
         self._panel = None
         self._image_layer = None
+        self._points_layer = None
         self._texture = None
         self._visual = None
+        self._points_visual = None
+        self._points_count = 0
         self._texture_shape = None
         self._current_colormap = _DEFAULT_COLORMAP
         self._current_texture_mode = "colormap"
@@ -90,13 +93,24 @@ class DatovizCanvas:
                 return layer
         return None
 
+    def _first_points_layer(self):
+        try:
+            from napari.layers import Points
+        except Exception:
+            return None
+
+        for layer in self.viewer.layers:
+            if isinstance(layer, Points) and getattr(layer, "visible", True):
+                return layer
+        return None
+
     def _connect_viewer_events(self):
         self.viewer.layers.events.inserted.connect(self._on_layers_change)
         self.viewer.layers.events.removed.connect(self._on_layers_change)
         self.viewer.dims.events.current_step.connect(self._on_dims_change)
         self.viewer.camera.events.center.connect(self._on_camera_change)
         self.viewer.camera.events.zoom.connect(self._on_camera_change)
-        self.native.resized.connect(self._on_camera_change)
+        self.native.resized.connect(self._on_resize)
 
     def _on_layers_change(self, event):
         del event
@@ -105,6 +119,12 @@ class DatovizCanvas:
     def _on_dims_change(self, event):
         del event
         self._sync_from_viewer()
+
+    def _on_resize(self, event=None):
+        del event
+        self._update_panel_mvp()
+        self._sync_points_layer()
+        self.native.update_image()
 
     def _on_camera_change(self, event=None):
         del event
@@ -194,6 +214,147 @@ class DatovizCanvas:
         self._texture = None
         self._texture_shape = None
         self._image_shape = None
+        self.native.update_image()
+
+    def _clear_points_visual(self):
+        if self._points_visual is not None:
+            self._panel.remove(self._points_visual)
+            self._points_visual = None
+        self._points_count = 0
+        self.native.update_image()
+
+    def _to_rgba_u8(self, colors, count, opacity=1.0, default=(255, 255, 255, 255)):
+        if count <= 0:
+            return np.zeros((0, 4), dtype=np.uint8)
+
+        if colors is None:
+            rgba = np.tile(np.array(default, dtype=np.float32), (count, 1))
+        else:
+            rgba = np.asarray(colors)
+            if rgba.ndim == 1:
+                rgba = np.tile(rgba, (count, 1))
+            if rgba.shape[0] != count:
+                rgba = np.resize(rgba, (count, rgba.shape[1]))
+            rgba = rgba.astype(np.float32, copy=False)
+            if rgba.shape[1] == 3:
+                alpha = np.ones((count, 1), dtype=np.float32)
+                rgba = np.concatenate((rgba, alpha), axis=1)
+
+            if np.nanmax(rgba) <= 1.0:
+                rgba *= 255.0
+
+        rgba = np.clip(rgba, 0.0, 255.0)
+        opacity = float(opacity)
+        if np.isfinite(opacity):
+            rgba[:, 3] *= np.clip(opacity, 0.0, 1.0)
+        return np.ascontiguousarray(rgba.astype(np.uint8))
+
+    def _broadcast_sizes(self, values, count, default=10.0):
+        if count <= 0:
+            return np.zeros((0,), dtype=np.float32)
+
+        if values is None:
+            return np.full((count,), default, dtype=np.float32)
+
+        size = np.asarray(values, dtype=np.float32).reshape(-1)
+        if size.size == 1:
+            return np.full((count,), float(size[0]), dtype=np.float32)
+        if size.size != count:
+            size = np.resize(size, count)
+        return np.ascontiguousarray(size)
+
+    def _extract_points_data(self, layer):
+        if self._image_shape is None:
+            return None
+
+        data = np.asarray(getattr(layer, "data", None))
+        if data.ndim != 2 or data.shape[1] < 2:
+            return None
+
+        if data.shape[1] == 2:
+            visible = data
+        elif data.shape[1] == 3:
+            z = float(self.viewer.dims.current_step[0])
+            visible = data[np.abs(data[:, 0] - z) <= 0.5, 1:]
+        else:
+            return None
+
+        count = visible.shape[0]
+        canvas_width = max(float(self.native.width()), 1.0)
+        canvas_height = max(float(self.native.height()), 1.0)
+        image_height, image_width = self._image_shape
+
+        positions = np.zeros((count, 3), dtype=np.float32)
+        if count > 0:
+            y = visible[:, 0].astype(np.float32, copy=False)
+            x = visible[:, 1].astype(np.float32, copy=False)
+            positions[:, 0] = 2.0 * (x - 0.5 * image_width) / canvas_width
+            positions[:, 1] = 2.0 * (0.5 * image_height - y) / canvas_height
+
+        colors = self._to_rgba_u8(
+            getattr(layer, "face_color", None),
+            len(data),
+            opacity=getattr(layer, "opacity", 1.0),
+        )
+        if data.shape[1] == 3:
+            z = float(self.viewer.dims.current_step[0])
+            mask = np.abs(data[:, 0] - z) <= 0.5
+            colors = colors[mask]
+
+        sizes = self._broadcast_sizes(getattr(layer, "size", None), len(data))
+        if data.shape[1] == 3:
+            sizes = sizes[mask]
+
+        return positions, colors, sizes
+
+    def _rebuild_points_visual(self, positions, colors, sizes):
+        if self._points_visual is not None:
+            self._panel.remove(self._points_visual)
+            self._points_visual = None
+
+        self._points_visual = self._server.marker(
+            position=positions,
+            color=colors,
+            size=sizes,
+            mode="code",
+            aspect="filled",
+            shape="disc",
+        )
+        self._panel.add(self._points_visual)
+        self._points_count = len(positions)
+
+    def _sync_points_layer(self):
+        layer = self._first_points_layer()
+        if layer is None or not getattr(layer, "visible", True) or self._image_shape is None:
+            self._clear_points_visual()
+            return
+
+        points_data = self._extract_points_data(layer)
+        if points_data is None:
+            self._clear_points_visual()
+            return
+
+        positions, colors, sizes = points_data
+        count = len(positions)
+        if count == 0:
+            self._clear_points_visual()
+            return
+
+        if self._points_visual is None or count != self._points_count:
+            self._rebuild_points_visual(positions, colors, sizes)
+        else:
+            self._points_visual.set_position(positions)
+            self._points_visual.set_color(colors)
+            self._points_visual.set_size(sizes)
+            self._points_visual.update()
+
+        if layer is not self._points_layer:
+            self._points_layer = layer
+            for event_name in ("data", "face_color", "size", "opacity", "visible"):
+                emitter = getattr(layer.events, event_name, None)
+                if emitter is not None:
+                    emitter.connect(self._on_layer_data_change)
+
         self.native.update_image()
 
     def _mat4(self, matrix):
@@ -310,6 +471,7 @@ class DatovizCanvas:
         layer = self._first_image_layer()
         if layer is None or not layer.visible:
             self._clear_visual()
+            self._clear_points_visual()
             return
 
         image, texture_mode, colormap = self._prepare_texture_data(layer)
@@ -337,6 +499,7 @@ class DatovizCanvas:
             layer.events.gamma.connect(self._on_layer_data_change)
             layer.events.visible.connect(self._on_layer_data_change)
 
+        self._sync_points_layer()
         self.native.update_image()
 
     def _on_layer_data_change(self, event):

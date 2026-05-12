@@ -46,6 +46,28 @@ def main():
     x = np.linspace(0.0, 1.0, 128, dtype=np.float32)[None, None, :]
     volume = np.ascontiguousarray(0.5 * z + 0.3 * y + 0.2 * x, dtype=np.float32)
     viewer.add_image(volume, name="volume", colormap="inferno", contrast_limits=(0.2, 0.8))
+    points = np.array(
+        [
+            [16, 24, 24],
+            [16, 40, 88],
+            [16, 64, 64],
+            [16, 96, 32],
+            [16, 104, 104],
+        ],
+        dtype=np.float32,
+    )
+    point_colors = np.array(
+        [
+            [1.0, 0.2, 0.2, 1.0],
+            [0.2, 1.0, 0.2, 1.0],
+            [0.2, 0.7, 1.0, 1.0],
+            [1.0, 0.9, 0.2, 1.0],
+            [1.0, 0.2, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    viewer.add_points(points, name="points", size=14, face_color=point_colors)
+    viewer.dims.current_step = (16, 0, 0)
     app.exec()
 
 
