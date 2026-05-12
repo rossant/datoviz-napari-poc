@@ -1,73 +1,75 @@
 # napari Datoviz PoC
 
-This directory contains a minimal, rough proof of concept for integrating
-napari with Datoviz v0.3.
+This directory contains an experimental proof of concept for embedding a
+Datoviz-rendered canvas inside a full napari window.
 
-This folder is also an independent local Git repository used only for the PoC
-workflow. The goal is to let us checkpoint the prototype between steps without
-touching the main `datoviz_0.3` repository history.
+It is not a production integration and it is not part of the public Datoviz
+API. The code here is deliberately narrow and is meant to validate the
+rendering path and event plumbing.
 
-Scope for the first iteration:
+## What the PoC currently does
 
-- custom napari canvas class
-- Datoviz offscreen Qt rendering path
-- one scalar `Image` layer only
-- 2D image or `(z, y, x)` volume slice only
+- launches a normal napari window from [`demo_napari_datoviz.py`](./demo_napari_datoviz.py)
+- patches napari's internal `QtViewer` construction so the main canvas uses
+  [`DatovizCanvas`](./datoviz_canvas.py)
+- renders the first `napari.layers.Image` layer through Datoviz offscreen
+  rendering
+- supports 2D scalar images and `(z, y, x)` scalar volumes by displaying the
+  current z slice
+- syncs image visibility, contrast limits, gamma, and colormap updates
+- maps wheel zoom and left-drag pan into the napari camera model
+- renders the first visible `napari.layers.Points` layer as a Datoviz marker
+  overlay
+- for 3D point coordinates, filters points by the current z slice
+- syncs points position, face color, size, symbol, opacity, and visibility
 
-This code is intentionally experimental and is not part of the public Datoviz
-API.
+## What is still limited
 
-Workflow notes:
+- only the first image layer is rendered
+- only the first visible points layer is rendered
+- no compositing of multiple image layers
+- no support for labels, shapes, vectors, surfaces, tracks, overlays, or picking
+- camera behavior is still an approximation of napari's 2D camera semantics
+- points are a visual overlay only; native napari canvas interactions are not
+  implemented
+- the screenshot hook is a stub and does not return the rendered canvas
+- integration depends on patching napari internals, so it is brittle by design
+- performance is expected to be limited because each refresh still does:
+  Datoviz render -> framebuffer readback -> `QImage` repaint
 
-- commits in this folder belong to the nested local repo only
-- the parent repo should ignore `examples/experimental/napari/`
-- we can commit here between reviewed steps when requested
+## Rendering path
 
-## Current status
+The current path is:
 
-The PoC currently launches a full napari window while replacing the internal
-`QtViewer` canvas with `DatovizCanvas`.
+`napari model -> Datoviz texture / marker update -> Datoviz offscreen render -> framebuffer readback -> Qt paint`
 
-What works now:
+This is useful for validating correctness and interaction wiring, but it is not
+the architecture we would want for a real high-performance integration.
 
-- full napari window launch
-- Datoviz offscreen rendering inside the main canvas area
-- first scalar `Image` layer only
-- 2D image display
-- `(z, y, x)` volume slicing through the napari dims slider
-- layer visibility sync
-- colormap sync
-- contrast limits sync
-- wheel zoom routed into the napari camera model
-- rough left-drag pan routed into the napari camera model
+## Files
 
-What is still rough or experimental:
+- [`demo_napari_datoviz.py`](./demo_napari_datoviz.py): launches the PoC and
+  creates a sample volume plus points overlay
+- [`datoviz_canvas.py`](./datoviz_canvas.py): custom napari canvas replacement
+  backed by Datoviz offscreen rendering
 
-- pan/zoom currently uses a panel MVP experiment with `dvz_panel_mvpmat()` and
-  `dvz_panel_update()`
-- camera behavior is only approximate and not yet validated as a correct napari
-  mapping
-- only one image layer is rendered
-- most other napari layer controls are not wired
-- no labels, points, shapes, surfaces, overlays, or picking
-- performance is expected to be limited because every update still does texture
-  upload, offscreen render, framebuffer readback, and Qt repaint
+## Running
 
-Important implementation notes:
+The demo expects a local environment with at least:
 
-- the stable rendering path for this PoC is:
-  napari model -> Datoviz texture update -> Datoviz offscreen render ->
-  framebuffer readback -> `QImage` paint
-- full-window integration is done by temporarily patching napari's internal
-  `QtViewer` construction path in the demo launcher
-- the camera work moved away from image-geometry hacks and is currently testing
-  panel-level MVP updates
+- `napari`
+- `qtpy`
+- `datoviz`
 
-Useful nested-repo checkpoints:
+Run:
 
-- `ca4ace7` initial scaffold
-- `f3fd455` first napari image layer rendered offscreen
-- `6c85965` image appearance sync
-- `a4630cb` full napari window launch
-- `c7306c9` wheel zoom wired into the MVP experiment
-- `7346930` current rough pan/zoom MVP experiment
+```bash
+python demo_napari_datoviz.py
+```
+
+## Status summary
+
+This PoC is currently good enough to demonstrate that a Datoviz-backed canvas
+can live inside napari's window and stay roughly synchronized with a subset of
+napari state. It is not yet a general layer backend, and the current approach
+still has major correctness, API-stability, and performance limitations.
