@@ -51,7 +51,9 @@ the architecture we would want for a real high-performance integration.
 ## Files
 
 - [`demo_napari_datoviz.py`](./demo_napari_datoviz.py): launches the PoC and
-  creates a sample volume plus points overlay
+  creates the napari layers
+- [`sample_data.py`](./sample_data.py): creates the sample volume and closed
+  3D points loop
 - [`datoviz_canvas.py`](./datoviz_canvas.py): custom napari canvas replacement
   backed by Datoviz offscreen rendering
 
